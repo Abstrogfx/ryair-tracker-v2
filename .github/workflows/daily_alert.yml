@@ -1,0 +1,30 @@
+name: Daily Ryanair Price Alert
+
+on:
+  schedule:
+    - cron: "17 8 * * *" # Runs every day at 08:00 UTC (09:00 Morocco/Germany winter time)
+  workflow_dispatch:     # Lets you click "Run workflow" manually anytime
+
+jobs:
+  check-prices:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests pandas
+      - name: Run alert check
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python daily_alert.py
+      - name: Save updated price history
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add price_history.csv
+          git diff --staged --quiet || git commit -m "Update daily flight prices"
+          git push
