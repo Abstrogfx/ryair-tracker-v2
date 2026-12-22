@@ -9,7 +9,8 @@ import requests
 
 BASE_DIR = Path(__file__).resolve().parent
 HISTORY_FILE = BASE_DIR / "price_history.csv"
-CONFIG_FILE = BASE_DIR / "alerts_config.json"
+WATCHERS_FILE = BASE_DIR / "watchers.json"
+TELEGRAM_FILE = BASE_DIR / "telegram_local.json"
 
 BROWSER_HEADERS = {
     "User-Agent": (
@@ -21,41 +22,46 @@ BROWSER_HEADERS = {
     "Referer": "https://www.ryanair.com/",
 }
 
-DEFAULT_AIRPORTS = {
-    "FKB": "Karlsruhe / Baden-Baden (FKB)",
-    "HHN": "Frankfurt Hahn (HHN)",
-    "CGN": "Cologne Bonn (CGN)",
-    "NRN": "Düsseldorf Weeze (NRN)",
-    "FMM": "Memmingen (FMM)",
-    "BER": "Berlin Brandenburg (BER)",
-    "DTM": "Dortmund (DTM)",
-    "NUE": "Nuremberg (NUE)",
-    "EIN": "Eindhoven (EIN)",
-    "CRL": "Brussels Charleroi (CRL)",
-    "LUX": "Luxembourg (LUX)",
-    "SXB": "Strasbourg (SXB)",
-    "AGA": "Agadir (AGA)",
-    "RAK": "Marrakech (RAK)",
-    "FEZ": "Fes (FEZ)",
-    "TNG": "Tangier (TNG)",
-    "RBA": "Rabat (RBA)",
-    "ESU": "Essaouira (ESU)",
-    "NDR": "Nador (Nador)",
-    "OUD": "Oujda (OUD)",
-    "AGP": "Málaga (AGP)",
-    "SVQ": "Seville (SVQ)",
-    "MAD": "Madrid (MAD)",
-    "BCN": "Barcelona (BCN)",
-    "FAO": "Faro (FAO)",
-}
-
-DEFAULT_TRANSFER_COSTS = {
-    "FKB": 0.0,   # X34 bus covered by Deutschlandticket
-    "HHN": 18.0,  # Mainz <-> Hahn private shuttle
-    "CGN": 0.0,   # Regional rail covered by Deutschlandticket
-    "NRN": 10.0,  # Airport bus/shuttle
-    "AGA": 0.0,   # Home airport
-    "RAK": 13.0,  # CTM bus Marrakech <-> Agadir
+# Used only if Ryanair's live airport endpoint is temporarily unreachable
+FALLBACK_AIRPORTS = {
+    "STN": "London Stansted — United Kingdom (STN)",
+    "MAN": "Manchester — United Kingdom (MAN)",
+    "EDI": "Edinburgh — United Kingdom (EDI)",
+    "DUB": "Dublin — Ireland (DUB)",
+    "BVA": "Paris Beauvais — France (BVA)",
+    "MRS": "Marseille — France (MRS)",
+    "CRL": "Brussels Charleroi — Belgium (CRL)",
+    "EIN": "Eindhoven — Netherlands (EIN)",
+    "BER": "Berlin Brandenburg — Germany (BER)",
+    "CGN": "Cologne Bonn — Germany (CGN)",
+    "HHN": "Frankfurt Hahn — Germany (HHN)",
+    "FKB": "Karlsruhe / Baden-Baden — Germany (FKB)",
+    "NRN": "Düsseldorf Weeze — Germany (NRN)",
+    "FMM": "Memmingen — Germany (FMM)",
+    "MAD": "Madrid — Spain (MAD)",
+    "BCN": "Barcelona — Spain (BCN)",
+    "AGP": "Málaga — Spain (AGP)",
+    "SVQ": "Seville — Spain (SVQ)",
+    "ALC": "Alicante — Spain (ALC)",
+    "PMI": "Palma de Mallorca — Spain (PMI)",
+    "LIS": "Lisbon — Portugal (LIS)",
+    "OPO": "Porto — Portugal (OPO)",
+    "FAO": "Faro — Portugal (FAO)",
+    "BGY": "Milan Bergamo — Italy (BGY)",
+    "FCO": "Rome Fiumicino — Italy (FCO)",
+    "CIA": "Rome Ciampino — Italy (CIA)",
+    "NAP": "Naples — Italy (NAP)",
+    "VIE": "Vienna — Austria (VIE)",
+    "PRG": "Prague — Czechia (PRG)",
+    "BUD": "Budapest — Hungary (BUD)",
+    "KRK": "Krakow — Poland (KRK)",
+    "WMI": "Warsaw Modlin — Poland (WMI)",
+    "ATH": "Athens — Greece (ATH)",
+    "AGA": "Agadir — Morocco (AGA)",
+    "RAK": "Marrakech — Morocco (RAK)",
+    "FEZ": "Fes — Morocco (FEZ)",
+    "TNG": "Tangier — Morocco (TNG)",
+    "RBA": "Rabat — Morocco (RBA)",
 }
 
 
@@ -67,6 +73,39 @@ def get_session() -> requests.Session:
     except requests.RequestException:
         pass
     return session
+
+
+def fetch_all_airports() -> dict[str, str]:
+    """Fetch all active Ryanair airports globally, falling back to major hubs if blocked."""
+    session = get_session()
+    endpoints = [
+        "https://www.ryanair.com/api/views/locate/5/airports/en/active",
+        "https://www.ryanair.com/api/views/locate/3/airports/en/active",
+    ]
+    for url in endpoints:
+        try:
+            resp = session.get(url, timeout=12)
+            if resp.status_code != 200 or not resp.text.strip():
+                continue
+            data = resp.json()
+            if isinstance(data, list) and len(data) > 0:
+                airports = {}
+                for item in data:
+                    code = item.get("code")
+                    if not code:
+                        continue
+                    name = item.get("name", code)
+                    country_obj = item.get("country")
+                    if isinstance(country_obj, dict):
+                        country = country_obj.get("name", "")
+                    else:
+                        country = item.get("countryName", "")
+                    airports[code] = f"{name} — {country} ({code})" if country else f"{name} ({code})"
+                if airports:
+                    return airports
+        except Exception:
+            continue
+    return FALLBACK_AIRPORTS.copy()
 
 
 def build_booking_url(origin: str, destination: str, date_str: str) -> str:
@@ -120,7 +159,7 @@ def _fetch_single_day_fallback(
         "outboundDepartureDateFrom": day_str,
         "outboundDepartureDateTo": day_str,
         "language": "en",
-        "market": "de-de",
+        "market": "en-gb",
         "currency": "EUR",
     }
     rows = []
@@ -160,7 +199,7 @@ def fetch_route_fares(
     start_date: date,
     end_date: date,
 ) -> pd.DataFrame:
-    """Fast monthly scanner with automatic fallback to daily endpoint."""
+    """Fast monthly fare scanner with automatic fallback to daily endpoint."""
     rows = []
     months = months_in_range(start_date, end_date)
     fallback_needed = False
@@ -173,7 +212,7 @@ def fetch_route_fares(
         params = {
             "outboundMonthOfDate": month_start,
             "currency": "EUR",
-            "market": "de-de",
+            "market": "en-gb",
         }
         try:
             resp = session.get(url, params=params, timeout=12)
@@ -284,7 +323,7 @@ def scan_routes(
     save_history: bool = True,
     progress_callback=None,
 ) -> pd.DataFrame:
-    transfer_costs = transfer_costs or DEFAULT_TRANSFER_COSTS
+    transfer_costs = transfer_costs or {}
     routes = [(o, d) for o in origins for d in destinations if o != d]
     if not routes:
         return pd.DataFrame()
@@ -375,53 +414,52 @@ def combine_round_trips(
     )
 
 
-def default_config() -> dict:
-    return {
-        "telegram": {
-            "bot_token": "",
-            "username": "",
-            "chat_id": "",
-        },
-        "transfer_costs": DEFAULT_TRANSFER_COSTS.copy(),
-        "watchers": [
-            {
-                "name": "Sister Outbound (DE → Agadir)",
-                "origins": ["FKB", "HHN", "CGN", "NRN"],
-                "destinations": ["AGA", "RAK"],
-                "start_date": "2027-03-20",
-                "end_date": "2027-03-25",
-                "target_price": 95.0,
-                "drops_or_target_only": False,
-            },
-            {
-                "name": "Sister Return (Agadir → DE)",
-                "origins": ["AGA", "RAK"],
-                "destinations": ["FKB", "HHN", "CGN", "NRN"],
-                "start_date": "2027-04-04",
-                "end_date": "2027-04-09",
-                "target_price": 95.0,
-                "drops_or_target_only": False,
-            },
-        ],
-    }
-
-
-def load_config() -> dict:
-    if CONFIG_FILE.exists():
+# ---------------------------------------------------------
+# CONFIG STORAGE (SAFE WATCHERS vs. PRIVATE TELEGRAM CREDS)
+# ---------------------------------------------------------
+def load_watchers_config() -> dict:
+    """Public-safe config: holds only flight watchers & transfer costs (NO tokens)."""
+    base = {"transfer_costs": {}, "watchers": []}
+    if WATCHERS_FILE.exists():
         try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            with open(WATCHERS_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            base = default_config()
             base.update(data)
-            return base
         except Exception:
             pass
-    return default_config()
+    return base
 
 
-def save_config(cfg: dict) -> None:
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2, ensure_ascii=False)
+def save_watchers_config(cfg: dict) -> None:
+    payload = {
+        "transfer_costs": cfg.get("transfer_costs", {}),
+        "watchers": cfg.get("watchers", []),
+    }
+    with open(WATCHERS_FILE, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+
+
+def load_telegram_config() -> dict:
+    """Private local-only Telegram credentials (gitignored)."""
+    base = {"bot_token": "", "username": "", "chat_id": ""}
+    if TELEGRAM_FILE.exists():
+        try:
+            with open(TELEGRAM_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            base.update(data)
+        except Exception:
+            pass
+    return base
+
+
+def save_telegram_config(tg: dict) -> None:
+    payload = {
+        "bot_token": tg.get("bot_token", "").strip(),
+        "username": tg.get("username", "").strip(),
+        "chat_id": tg.get("chat_id", "").strip(),
+    }
+    with open(TELEGRAM_FILE, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
 
 
 def detect_telegram_chat_id(bot_token: str, handle: str = "") -> tuple[str | None, str, str]:
